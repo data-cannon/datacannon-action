@@ -1,0 +1,37 @@
+# examples/minimal.yml
+#
+# Smallest workflow that exercises the DataCannon action. Drop into
+# `.github/workflows/datacannon.yml` and pair with the minimal `.datacannon.yml`
+# below at the repo root.
+#
+# .datacannon.yml at repo root:
+# ─────────────────────────────
+# version: '1'
+# scenarios:
+#   - name: apt29-cozy-bear
+# rules:
+#   path: rules/**/*.yml
+#   format: sigma
+# thresholds:
+#   minOverallDetectionRate: 0.50
+# reporters: [github-check]
+
+name: DataCannon detection regression
+on:
+  pull_request:
+    paths:
+      - 'rules/**'
+      - '.datacannon.yml'
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  detection-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: data-cannon/datacannon-action@v1
+        with:
+          api-key: ${{ secrets.DATACANNON_API_KEY }}

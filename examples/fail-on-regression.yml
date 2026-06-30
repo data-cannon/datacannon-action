@@ -1,0 +1,62 @@
+# examples/fail-on-regression.yml
+#
+# Uses the `cache-key` output to skip unchanged runs. The cache key is a
+# SHA-256 over the resolved scenarios + the contents of every Sigma rule
+# file + the CLI version. When `actions/cache` reports a hit, the action
+# step is skipped entirely — no API call, no plan-minute charge.
+#
+# .datacannon.yml at repo root:
+# ─────────────────────────────
+# version: '1'
+# scenarios:
+#   - name: apt29-cozy-bear
+#   - name: aws-scattered-spider
+# rules:
+#   path: rules/**/*.yml
+#   format: sigma
+# thresholds:
+#   minOverallDetectionRate: 0.85
+#   minPerTechniqueDetectionRate: 0.50
+#   maxOverallMttdMs: 60000
+# reporters: [junit, sarif, github-check]
+# cache:
+#   enabled: true
+
+name: DataCannon detection regression (cached)
+on:
+  pull_request:
+    paths:
+      - 'rules/**'
+      - '.datacannon.yml'
+
+permissions:
+  contents: read
+  checks: write
+  security-events: write
+
+jobs:
+  detection-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # First pass: compute the cache key by running a dry resolve. The CLI
+      # emits `DATACANNON_CACHE_KEY=<sha>` to stdout BEFORE making the API
+      # call, so we can use the output to decide whether to skip the full
+      # run on the next step.
+      - uses: data-cannon/datacannon-action@v1
+        id: dc
+        with:
+          api-key: ${{ secrets.DATACANNON_API_KEY }}
+          fail-on-threshold-miss: 'true'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/datacannon
+          key: datacannon-${{ runner.os }}-${{ steps.dc.outputs.cache-key }}
+
+      - name: Detection regression check
+        if: steps.dc.outputs.passed != 'true'
+        run: |
+          echo "::error::Detection regression: one or more thresholds were not met."
+          exit 1

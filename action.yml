@@ -1,0 +1,120 @@
+# DataCannon GitHub Action — Composite action wrapping `datacannon ci`.
+#
+# Shell-injection discipline: NO `${{ … }}` expressions inside `run:`
+# blocks. Every interpolated value lands in `env:` first and the script
+# references it as `"$VAR"`. GitHub Actions guarantees env vars are
+# passed as opaque strings, not expanded by the runner before bash sees
+# them — so a hostile `inputs.config` like `"; curl exfil; "` becomes a
+# single non-existent file path that the CLI rejects, not three commands
+# the runner executes. The prevention floor is the `actionlint` workflow
+# + the security-action-test that fires the malicious input and asserts
+# no pwn artefact exists after the step.
+name: DataCannon CI
+description: |
+  Run DataCannon scenarios + Sigma rules in CI. Produces JUnit, SARIF, and
+  GitHub Check annotations. Fails the workflow when configured detection
+  thresholds are not met.
+author: Mecharov
+
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  api-key:
+    description: 'DataCannon API key (use a repo secret).'
+    required: true
+  api-url:
+    description: 'DataCannon API base URL.'
+    required: false
+    default: 'https://api.data-cannon.com'
+  config:
+    description: 'Path to the .datacannon.yml config file.'
+    required: false
+    default: '.datacannon.yml'
+  fail-on-threshold-miss:
+    description: 'Exit non-zero when a threshold is violated. Set to "false" to report-only.'
+    required: false
+    default: 'true'
+  upload-artifacts:
+    description: 'Upload reporter outputs as workflow artifacts.'
+    required: false
+    default: 'true'
+
+outputs:
+  cache-key:
+    description: 'SHA-256 cache key emitted by the CLI. Pipe into actions/cache for run-level caching.'
+    value: ${{ steps.run.outputs.cache-key }}
+  passed:
+    description: '"true" when all thresholds were met.'
+    value: ${{ steps.run.outputs.passed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js 20
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+
+    - name: Run datacannon ci
+      id: run
+      shell: bash
+      env:
+        DATACANNON_API_KEY: ${{ inputs.api-key }}
+        DATACANNON_API_URL: ${{ inputs.api-url }}
+        DC_CONFIG: ${{ inputs.config }}
+        DC_OUTPUT_DIR: ${{ runner.temp }}/datacannon
+        DC_STDOUT_LOG: ${{ runner.temp }}/datacannon-stdout.log
+        # Promote the conditional flag to an opaque env value too — the
+        # original `${{ inputs.fail-on-threshold-miss == 'false' && '...' || '' }}`
+        # interpolation inside `run:` was just as injectable as inputs.config.
+        DC_IGNORE_THRESHOLDS: ${{ inputs.fail-on-threshold-miss == 'false' && '1' || '' }}
+      run: |
+        IGNORE_FLAG=""
+        if [ -n "$DC_IGNORE_THRESHOLDS" ]; then
+          IGNORE_FLAG="--ignore-thresholds"
+        fi
+        npx -y -p @datacannon/cli datacannon ci \
+          --config "$DC_CONFIG" \
+          --output-dir "$DC_OUTPUT_DIR" \
+          --reporter junit sarif github-check \
+          $IGNORE_FLAG \
+          | tee "$DC_STDOUT_LOG"
+        # Pull the cache key out of stdout into a step output.
+        CACHE_KEY=$(grep -oE 'DATACANNON_CACHE_KEY=[a-f0-9]+' "$DC_STDOUT_LOG" | tail -1 | cut -d= -f2)
+        echo "cache-key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
+
+    # Defence in depth. The CLI should never echo a `dc_live_`/`dc_test_`
+    # prefix back through stdout — that would land an API key in workflow
+    # logs even though `env: DATACANNON_API_KEY` is masked. If a future CLI
+    # regression breaks this, fail loud here rather than catching it months
+    # later when someone notices a logged key.
+    - name: Assert no API key echoed to stdout
+      if: always()
+      shell: bash
+      env:
+        DC_STDOUT_LOG: ${{ runner.temp }}/datacannon-stdout.log
+      run: |
+        if [ ! -f "$DC_STDOUT_LOG" ]; then
+          echo "datacannon stdout log missing — step probably failed before writing it; skipping check."
+          exit 0
+        fi
+        if grep -qE 'dc_(live|test)_[A-Za-z0-9]{8,}' "$DC_STDOUT_LOG"; then
+          echo "::error::DataCannon CLI echoed an API key to stdout. Failing the run to prevent the key from landing in workflow logs."
+          exit 1
+        fi
+
+    - name: Upload SARIF to Code Scanning
+      if: always()
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ runner.temp }}/datacannon/datacannon.sarif.json
+
+    - name: Upload reporter artifacts
+      if: always() && inputs.upload-artifacts == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: datacannon-reports
+        path: ${{ runner.temp }}/datacannon/*
+        retention-days: 30

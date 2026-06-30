@@ -1,0 +1,110 @@
+# Repository CI for the DataCannon GitHub Action.
+#
+# Three jobs:
+#   1. actionlint — static-lints every YAML workflow + this composite action,
+#      catches deprecated `actions/setup-node@v1` syntax, shell pitfalls,
+#      and the kind of `${{ … }}` injection that SEC-007 was filed for.
+#   2. smoke — exercises the action against a fixture project, asserts the
+#      JUnit + SARIF + GitHub-check outputs land where the action.yml says
+#      they will. Runs with `DATACANNON_API_KEY` from a private CI secret;
+#      forks have no access to the secret, so the smoke job is gated to
+#      pushes + same-repo PRs only.
+#   3. security-regression — fires a malicious `inputs.config` value at the
+#      action and asserts the runner did NOT execute the embedded command
+#      (no `/tmp/pwned` artefact). Same shape as the SEC-007 prevention
+#      test in the main dataCannon repo.
+
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run actionlint
+        uses: raven-actions/actionlint@v2
+        with:
+          fail-on-error: true
+
+  smoke:
+    runs-on: ubuntu-latest
+    # Don't expose the API-key secret to forks.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      checks: write
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create fixture project
+        run: |
+          mkdir -p fixture/rules
+          cat > fixture/.datacannon.yml <<'YAML'
+          version: '1'
+          scenarios:
+            - name: apt29-cozy-bear
+          rules:
+            path: rules/**/*.yml
+            format: sigma
+          thresholds:
+            minOverallDetectionRate: 0.0
+          reporters: [junit, sarif, github-check]
+          YAML
+          cat > fixture/rules/failed-login.yml <<'YAML'
+          title: failed-login
+          logsource:
+            product: dc
+          detection:
+            sel:
+              event_type: failed_login
+            condition: sel
+          YAML
+
+      - name: Run DataCannon action against fixture
+        uses: ./
+        with:
+          api-key: ${{ secrets.DATACANNON_API_KEY }}
+          config: fixture/.datacannon.yml
+          fail-on-threshold-miss: 'false'
+
+      - name: Assert JUnit + SARIF outputs landed
+        run: |
+          test -f "$RUNNER_TEMP/datacannon/datacannon.junit.xml" || { echo "::error::JUnit report missing"; exit 1; }
+          test -f "$RUNNER_TEMP/datacannon/datacannon.sarif.json" || { echo "::error::SARIF report missing"; exit 1; }
+          echo "JUnit + SARIF reports present."
+
+  security-regression:
+    # SEC-007 regression: a malicious `config` input must not execute as
+    # shell. The action's `env:`-first discipline turns it into an opaque
+    # filename the CLI rejects; no command should run.
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sanity-clean the pwn marker before the test
+        run: rm -f /tmp/pwned
+
+      - name: Fire malicious config input at the action
+        continue-on-error: true  # the CLI is expected to fail on a bogus config
+        uses: ./
+        with:
+          api-key: ${{ secrets.DATACANNON_API_KEY }}
+          config: '"; touch /tmp/pwned; echo "'
+          fail-on-threshold-miss: 'false'
+
+      - name: Assert no command execution from the malicious input
+        run: |
+          if [ -f /tmp/pwned ]; then
+            echo "::error::SEC-007 regression: malicious config input executed as shell."
+            exit 1
+          fi
+          echo "No pwn artefact — shell-injection discipline holds."

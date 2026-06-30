@@ -1,0 +1,45 @@
+# examples/multi-scenario.yml
+#
+# Runs five scenarios per PR + per-rule artifact bundle for review.
+#
+# .datacannon.yml at repo root:
+# ─────────────────────────────
+# version: '1'
+# scenarios:
+#   - name: apt29-cozy-bear
+#   - name: aws-scattered-spider
+#   - name: ransomware-friday
+#   - name: cloud-to-ot-ransomware
+#   - name: llm-supply-chain-compromise
+# rules:
+#   path: rules/**/*.yml
+#   format: sigma
+# thresholds:
+#   minOverallDetectionRate: 0.80
+#   minPerTechniqueDetectionRate: 0.50
+#   maxNoiseScore: 0.01
+# reporters: [junit, sarif, github-check]
+
+name: DataCannon detection regression (multi-scenario)
+on:
+  pull_request:
+    paths:
+      - 'rules/**'
+      - '.datacannon.yml'
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  checks: write
+  security-events: write  # for SARIF upload to Code Scanning
+
+jobs:
+  detection-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: data-cannon/datacannon-action@v1
+        with:
+          api-key: ${{ secrets.DATACANNON_API_KEY }}
+          upload-artifacts: 'true'
