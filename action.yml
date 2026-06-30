@@ -10,10 +10,7 @@
 # + the security-action-test that fires the malicious input and asserts
 # no pwn artefact exists after the step.
 name: DataCannon CI
-description: |
-  Run DataCannon scenarios + Sigma rules in CI. Produces JUnit, SARIF, and
-  GitHub Check annotations. Fails the workflow when configured detection
-  thresholds are not met.
+description: 'Run DataCannon scenarios + Sigma rules in CI. Emits JUnit/SARIF and fails the build on detection regression.'
 author: Mecharov
 
 branding:
