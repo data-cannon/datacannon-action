@@ -1,0 +1,20 @@
+{
+	"folders": [
+		{
+			"path": "../dataCannon"
+		},
+		{
+			"path": "../dataCannon-integrations"
+		},
+		{
+			"path": "."
+		},
+		{
+			"path": "../dataCannon-SDK"
+		},
+		{
+			"path": "../dataCannon-MCP"
+		}
+	],
+	"settings": {}
+}
